@@ -74,7 +74,7 @@ window.assessmentRecordsType = window.assessmentRecordsType || 'observation';
     fetch('backend/assessment/pretest/get_pretest_assessment.php?class_id=' + encodeURIComponent(cid) + '&term=TERM_1' + qs, { cache: 'no-store' })
       .then(r => r.json()).then(d => {
         if(d.status !== 'success') throw new Error(d.message || 'Could not load the Pre-Test.');
-        R.pre = {}; Object.entries(d.sessions || {}).forEach(([pid, s]) => { R.pre[+pid] = s.marks || {}; });
+        R.pre = {}; R.preAtt = {}; Object.entries(d.sessions || {}).forEach(([pid, s]) => { R.pre[+pid] = s.marks || {}; R.preAtt[+pid] = String(s.attendance || ''); });
         R.preKey = key;
       }).catch(e => { R.preError = e.message || String(e); R.preKey = key; })
       .finally(() => { R.preLoading = false; redraw(); });
@@ -123,7 +123,16 @@ window.assessmentRecordsType = window.assessmentRecordsType || 'observation';
     }
     // Pre-Test: activity number → its CG / competency
     const acts = preTestList();
-    kids().forEach(p => Object.entries(R.pre[p.id] || {}).forEach(([n, g]) => { const a = acts[+n - 1]; if(a && !a.retired) add(pre, p.id, code(a.cg), tier(g)); }));
+    kids().forEach(p => {
+      // absent from the Pre-Test counts as Beginner in every Pre-Test activity; so does an activity marked AB (absent)
+      const absent = /absent/i.test((R.preAtt || {})[p.id] || '');
+      const marks = R.pre[p.id] || {};
+      if(absent){
+        acts.forEach(a => { if(a && !a.retired) add(pre, p.id, code(a.cg), 'b'); });
+      } else {
+        Object.entries(marks).forEach(([n, g]) => { const a = acts[+n - 1]; if(!a || a.retired) return; add(pre, p.id, code(a.cg), g === 'AB' ? 'b' : tier(g)); });
+      }
+    });
     // Term: Observation + Workbook + Motor
     months.forEach(m => {
       const themes = (typeof observationThemesCache !== 'undefined' && observationThemesCache[level + '|' + m]) || [];
@@ -171,25 +180,173 @@ window.assessmentRecordsType = window.assessmentRecordsType || 'observation';
     return { pre, term: trm };
   }
 
+  // The Student Report card fits the width of the page, like the School Report (no fixed 1120px column)
+  (function ensureStudentFitCss(){
+    if(document.getElementById('aarStudentFitCss')) return;
+    const st = document.createElement('style'); st.id = 'aarStudentFitCss';
+    st.textContent = '.aar-student-fit{width:100%;}' +
+      '.aar-student-fit .hpc-page{max-width:none !important;width:100% !important;margin:0 !important;}';
+    document.head.appendChild(st);
+  })();
+
+  // ---- Attendance for the Student Report: this class's year (get_attendance_year.php), counted for the term's months ----
+  function loadAttendanceForReport(){
+    const cid = (typeof myClassInfo !== 'undefined' && myClassInfo && myClassInfo.class_id) || null;
+    if(!cid) return true;
+    const now = new Date(), startYear = now.getMonth() >= 5 ? now.getFullYear() : now.getFullYear() - 1;
+    const key = cid + '|' + startYear;
+    if(R.attKey === key) return true;
+    if(R.attLoading) return false;
+    R.attLoading = true;
+    const qs = window.location.search ? '&' + window.location.search.slice(1) : '';
+    fetch('backend/attendance/get_attendance_year.php?class_id=' + encodeURIComponent(cid) + '&start_year=' + startYear + qs, { cache: 'no-store' })
+      .then(r => r.json()).then(j => {
+        if(!j || j.status !== 'success') throw new Error((j && j.message) || 'attendance not ok');
+        R.att = j.children || {};
+      }).catch(e => { console.warn('Student Report attendance:', e); R.att = {}; })
+      .finally(() => {
+        R.attKey = key; R.attLoading = false;
+        // redraw just the report that is on screen, with the attendance now loaded
+        const rootEl = document.querySelector('[data-aar-root]');
+        if(rootEl && R.lastReport && (R.view === 'hpcstudent' || R.view === 'parent')){
+          (R.view === 'parent' ? parentReport : hpcStudentReport)(R.lastReport, rootEl);
+        } else redraw();
+      });
+    return false;
+  }
+  function childAttendanceForTerm(pid){
+    const MON = { January: 1, February: 2, March: 3, April: 4, May: 5, June: 6, July: 7, August: 8, September: 9, October: 10, November: 11, December: 12 };
+    const want = termMonths().map(n => MON[n]).filter(Boolean);
+    const months = (R.att || {})[String(pid)] || {};
+    let present = 0, marked = 0;
+    Object.keys(months).forEach(ym => {
+      const mm = /^(\d{4})-(\d{1,2})/.exec(ym);
+      if(!mm || !want.includes(+mm[2])) return;
+      present += +(months[ym][0] || 0); marked += +(months[ym][1] || 0);
+    });
+    return { pct: marked ? Math.round(present / marked * 1000) / 10 : null, present, marked };
+  }
+
   // ---- 🧒 STUDENT REPORT (the HPC card, one child) ----
-  function hpcStudentReport(data, root){
+  function hpcStudentReport(data, root, asParent){
+    R.lastReport = data;   // kept so the report can be drawn again once its attendance has loaded
     const ks = kids(); const p = ks.find(k => k.id === R.child) || ks[0];
     if(!p){ root.innerHTML = '<p class="cap">No children on the roll.</p>'; return; }
     if(!window.HPCCard){ root.innerHTML = '<p class="cap">The Student Report needs js/hpc-card.js — add it to teacher.html (after js/hpc-master.js).</p>'; return; }
     R.child = p.id;
     const sel = `<div class="no-print" style="margin:0 0 12px;"><label style="font-size:13px; font-weight:700;">Child <select onchange="aarOpenChild(+this.value)" style="margin-left:6px; padding:7px 10px; border:1px solid var(--border); border-radius:8px; font:inherit; font-size:13.5px;">${ks.map(k => `<option value="${k.id}" ${k.id === p.id ? 'selected' : ''}>${h(k.name)}</option>`).join('')}</select></label></div>`;
     const lv = hpcInputs(data, p.id), today = new Date().toISOString().slice(0, 10);
+    const attOk = loadAttendanceForReport(); // until it loads, the card shows the attendance as not passed
     let card = '';
     try {
-      card = HPCCard.render({
+      // the parent report uses the parent card (no per-competency dropdowns); the student report uses the student card
+      const CardApi = (asParent && window.HPCCardParent) ? window.HPCCardParent : window.HPCCard;
+      card = CardApi.render({
         schoolName: schoolName(), className: classLevel() + (/Sr/i.test(classLevel()) ? ' (Balvatika 3)' : ' (Balvatika 2)'), academicYear: academicYear(), reportDate: today,
         student: { name: p.name, roll: p.register_no || p.student_id || p.min_no || '', gender: p.gender || '', joined: String(p.admitted_date || '').slice(0, 10) },
-        pre: lv.pre, term: lv.term, attendance: null, rounds: null
+        pre: lv.pre, term: lv.term, attendance: attOk ? childAttendanceForTerm(p.id) : null, rounds: null,
+        preAbsent: /absent/i.test((R.preAtt || {})[p.id] || '')
       });
     } catch(e){ console.error('HPC card', e); card = '<p class="cap" style="color:#9B1C1C;">The Student Report could not be drawn: ' + h(e.message || e) + '</p>'; }
-    root.innerHTML = sel + card;
+    root.innerHTML = sel + '<div class="aar-student-fit">' + card + '</div>';
     // number the visible Student Report sections 1, 2, 3 ... in the order they appear
     root.querySelectorAll('.hpc-sec-t').forEach(function (el, i) { el.textContent = el.textContent.replace(/^\s*[0-9A-Za-z]+\s*·/, (i + 1) + ' ·'); });
+  }
+
+  // ---- save this class's HPC scores so Super Admin can rank the best students (throttled) ----
+  let scoreSavedKey = null, scoreSavedAt = 0;
+  function saveTermScores(data){
+    const cid = (typeof myClassInfo !== 'undefined' && myClassInfo && myClassInfo.class_id) || null;
+    const ks = kids();
+    if(!cid || !ks.length || !window.HPC || !data) return;
+    const t = term();
+    const key = cid + '|' + t;
+    if(scoreSavedKey === key && Date.now() - scoreSavedAt < 60000) return;
+    scoreSavedKey = key; scoreSavedAt = Date.now();
+    const r1 = x => Math.round(x * 10) / 10;
+    const rows = [];
+    ks.forEach(p => {
+      const lv = hpcInputs(data, p.id);
+      const common = Object.keys(lv.pre).filter(c => lv.term[c]);   // same basis as the Student Report
+      if(!common.length) return;
+      const count = levels => common.reduce((x, c) => { const l = levels[c]; if(l) x[l] = (x[l] || 0) + 1; return x; }, { B: 0, P: 0, A: 0 });
+      const pc = count(lv.pre), tc = count(lv.term);
+      const preSc = window.HPC.score(pc.B, pc.P, pc.A), termSc = window.HPC.score(tc.B, tc.P, tc.A);
+      if(preSc == null || termSc == null) return;
+      rows.push({ pupil_id: p.id, pre_score: r1(preSc), term_score: r1(termSc), growth: r1(Math.max(0, termSc - preSc)),
+        beginner_count: tc.B, competencies: common.length });
+    });
+    const qs = window.location.search ? '&' + window.location.search.slice(1) : '';
+    fetch('backend/assessment/scores/save_child_term_scores.php' + (qs ? '?' + qs.slice(1) : ''),
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+        body: JSON.stringify({ class_id: +cid, term: t, rows, cohort: ks.map(p => { const lv = hpcInputs(data, p.id); return { pre: lv.pre, term: lv.term }; }) }) })
+      .then(r => r.json()).then(d => { if(d.status !== 'success') throw new Error(d.message); })
+      .catch(() => { scoreSavedKey = null; });   // try again on the next render
+  }
+
+  // growth as a % of the Pre-Test score: (Term − Pre-Test) ÷ Pre-Test × 100
+  const growthPct = (pre, term) => pre > 0 ? (term - pre) / pre * 100 : 0;
+  const pctText = g => g > 0.05 ? '+' + g.toFixed(1) + '%' : '0%';
+
+  // ---- 🏆 BEST STUDENTS in this class: ranked by the Term HPC score (same basis as the Student Report) ----
+  function bestList(data, root){
+    const rows = [];
+    kids().forEach(p => {
+      const lv = hpcInputs(data, p.id);
+      const common = Object.keys(lv.pre).filter(c => lv.term[c]);
+      if(!common.length) return;
+      const count = levels => common.reduce((t, c) => { const l = levels[c]; if(l) t[l] = (t[l] || 0) + 1; return t; }, { B: 0, P: 0, A: 0 });
+      const pc = count(lv.pre), tc = count(lv.term);
+      const preSc = window.HPC.score(pc.B, pc.P, pc.A), termSc = window.HPC.score(tc.B, tc.P, tc.A);
+      if(preSc === null || termSc === null) return;
+      rows.push({ p, preSc, termSc, growth: Math.max(0, termSc - preSc), beginners: tc.B, n: common.length });
+    });
+    if(!rows.length){ root.innerHTML = '<p class="cap">No child has marks in both the Pre-Test and this term yet.</p>'; return; }
+    rows.sort((a, b) => (b.termSc - a.termSc) || (b.growth - a.growth) || String(a.p.name).localeCompare(String(b.p.name)));
+    const regOf = p => p.register_no || p.student_id || p.min_no || '';
+    const medal = i => i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : '';
+    const tbody = rows.map((r, i) =>
+      `<tr><td style="text-align:center; font-weight:800;">${medal(i)}${i + 1}</td>` +
+      `<td style="text-align:center;">${h(regOf(r.p))}</td>` +
+      `<td style="text-align:left; font-weight:700;">${h(r.p.name)}</td>` +
+      `<td style="text-align:center;">${Math.round(r.preSc)}</td>` +
+      `<td style="text-align:center; font-weight:800;">${Math.round(r.termSc)}</td>` +
+      `<td style="text-align:center;">${pctText(growthPct(r.preSc, r.termSc))}</td>` +
+      `<td style="text-align:center;">${r.beginners} of ${r.n}</td></tr>`).join('');
+    root.innerHTML = `<p class="cap" style="margin:0 0 10px;">Ranked by the ${h(termLabel())} HPC score, highest first. Ties are ordered by growth. Only competencies assessed in both the Pre-Test and this term count.</p>` +
+      `<div style="overflow-x:auto;"><table class="report-table" style="width:100%; font-size:13px;"><thead><tr><th>Rank</th><th>Register No.</th><th style="text-align:left;">Student Name</th><th>Pre-Test</th><th>Term</th><th>Growth (%)</th><th>Beginner competencies</th></tr></thead><tbody>${tbody}</tbody></table></div>`;
+  }
+
+  // ---- 👀 CHILDREN TO WATCH: children with no growth since the Pre-Test; Beginner-level children first ----
+  function supportList(data, root){
+    const ks = kids();
+    if(!ks.length){ root.innerHTML = '<p class="cap">No children on the roll.</p>'; return; }
+    const rows = [];
+    ks.forEach(p => {
+      const lv = hpcInputs(data, p.id);
+      // only competencies assessed in BOTH the Pre-Test and Term 1, the same basis as the growth on the Student Report
+      const common = Object.keys(lv.pre).filter(c => lv.term[c]);
+      if(!common.length) return;
+      const count = levels => common.reduce((t, c) => { const l = levels[c]; if(l) t[l] = (t[l] || 0) + 1; return t; }, { B: 0, P: 0, A: 0 });
+      const pc = count(lv.pre), tc = count(lv.term);
+      const preSc = window.HPC.score(pc.B, pc.P, pc.A), termSc = window.HPC.score(tc.B, tc.P, tc.A);
+      if(preSc === null || termSc === null) return;
+      if(termSc - preSc > 0) return;   // growth above zero: not listed
+      rows.push({ p, preSc, termSc, beginners: tc.B, n: common.length, beginnerLevel: termSc < 150 });
+    });
+    rows.sort((a, b) => (b.beginnerLevel - a.beginnerLevel) || (a.termSc - b.termSc));
+    if(!rows.length){ root.innerHTML = '<p class="cap">No child shows "no growth" in this term.</p>'; return; }
+    const regOf = p => p.register_no || p.student_id || p.min_no || '';
+    const tbody = rows.map(r => {
+      const pri = r.beginnerLevel
+        ? '<span style="display:inline-block; padding:3px 10px; border-radius:999px; background:#FDE2E0; color:#8A1C14; font-weight:800; font-size:12px;">Needs most help</span>'
+        : '<span style="display:inline-block; padding:3px 10px; border-radius:999px; background:#FFF1CC; color:#7A5300; font-weight:800; font-size:12px;">Watch</span>';
+      return `<tr><td style="text-align:center;">${h(regOf(r.p))}</td><td style="text-align:left; font-weight:700;">${h(r.p.name)}</td>` +
+        `<td style="text-align:center;">${Math.round(r.preSc)}</td><td style="text-align:center;">${Math.round(r.termSc)}</td>` +
+        `<td style="text-align:center;">${pctText(growthPct(r.preSc, r.termSc))}</td><td style="text-align:center;">${r.beginners} of ${r.n}</td><td style="text-align:left;">${pri}</td></tr>`;
+    }).join('');
+    root.innerHTML = `<p class="cap" style="margin:0 0 10px;">Children whose Term 1 score is not above their Pre-Test score. Growth compares only the competencies assessed in both tests. "Needs most help" means the Term 1 level is Beginner. Lowest scores first.</p>` +
+      `<div style="overflow-x:auto;"><table class="report-table" style="width:100%; font-size:13px;"><thead><tr><th>Register No.</th><th style="text-align:left;">Student Name</th><th>Pre-Test</th><th>Term 1</th><th>Growth (%)</th><th>Beginner competencies</th><th style="text-align:left;">Priority</th></tr></thead><tbody>${tbody}</tbody></table></div>`;
   }
 
   // ---- 🏫 SCHOOL REPORT (class / school analysis of every child) ----
@@ -200,7 +357,7 @@ window.assessmentRecordsType = window.assessmentRecordsType || 'observation';
     let html = '';
     try {
       html = HPCSchool.render({
-        schoolName: schoolName(), className: classLevel() + (/Sr/i.test(classLevel()) ? ' (Balvatika 3)' : ' (Balvatika 2)'), academicYear: academicYear(), termLabel: termLabel(),
+        schoolName: schoolName(), ward: (typeof myClassInfo !== 'undefined' && myClassInfo && myClassInfo.ward) || '', className: classLevel() + (/Sr/i.test(classLevel()) ? ' (Balvatika 3)' : ' (Balvatika 2)'), academicYear: academicYear(), termLabel: termLabel(),
         cohort: ks.map(p => hpcInputs(data, p.id))
       });
     } catch(e){ console.error('School report', e); html = '<p class="cap" style="color:#9B1C1C;">The School Report could not be drawn: ' + h(e.message || e) + '</p>'; }
@@ -483,7 +640,7 @@ window.assessmentRecordsType = window.assessmentRecordsType || 'observation';
   // ---- Parent report: the Student Report card itself, without the Normalised gain tile ----
   function parentReport(data, root){
     const ks = kids(); const p = ks.find(k => k.id === R.child) || ks[0];
-    hpcStudentReport(data, root);
+    hpcStudentReport(data, root, true);
     // remove the Normalised gain card (its label sits in a card inside the row of cards)
     const label = [...root.querySelectorAll('*')].find(e => e.childElementCount === 0 && /^Normalised gain$/i.test(e.textContent.trim()));
     if(label){
@@ -504,12 +661,6 @@ window.assessmentRecordsType = window.assessmentRecordsType || 'observation';
       const el = [...root.querySelectorAll('*')].find(e => e.childElementCount === 0 && e.textContent.indexOf(t) >= 0 && /^\s*\d+\s*·/.test(e.textContent));
       if(el) el.textContent = el.textContent.replace(/^\s*\d+\s*·/, n + ' ·');
     });
-    // score bands legend, just above the footer
-    try {
-      const foot = root.querySelector('.hpc-footer'), leg = document.createElement('div');
-      leg.innerHTML = bandLegendHtml();
-      if(foot && foot.parentNode) foot.parentNode.insertBefore(leg, foot); else root.appendChild(leg);
-    } catch(e){ console.warn('band legend:', e); }
     // teacher's review note (speak / translate) and the Hindi switch
     const termKey = 'TERM_' + (typeof currentAssessTerm === 'function' ? currentAssessTerm() : 1);
     try { if(window.parentNotes && p) window.parentNotes.mount(root, p.id, (typeof myClassInfo !== 'undefined' && myClassInfo ? myClassInfo.class_id : null), termKey); } catch(e) { console.warn('parent notes:', e); }
@@ -808,6 +959,24 @@ window.assessmentRecordsType = window.assessmentRecordsType || 'observation';
   window.aarSetView = v => { R.view = v; redraw(); };
   window.aarOpenChild = id => { R.child = id; if(R.view !== 'student' && R.view !== 'hpcstudent') R.view = 'hpcstudent'; redraw(); };
 
+  // ---- figures for the Admission map: attendance % and readiness % per child (same rules as the reports) ----
+  window.aarMapFigures = function(){
+    const attOk = loadAttendanceForReport();
+    const data = gather();
+    const out = { ready: !!(attOk && data), att: {}, rd: {} };
+    kids().forEach(p => {
+      if(attOk) out.att[p.id] = childAttendanceForTerm(p.id);
+      if(data){
+        const levels = Object.values(hpcInputs(data, p.id).term);
+        if(levels.length){
+          const cnt = { B: 0, P: 0, A: 0 }; levels.forEach(l => { if(cnt[l] != null) cnt[l]++; });
+          out.rd[p.id] = window.HPC.readiness(cnt.B, cnt.P, cnt.A);
+        }
+      }
+    });
+    return out;
+  };
+
   // ---- the tab ----
   const base = renderAssessmentDashboard;
   const paintAssessmentDashboard = function(){
@@ -829,29 +998,42 @@ window.assessmentRecordsType = window.assessmentRecordsType || 'observation';
       if(assessmentDashboardTab !== 'reports') return out;
       const wrap = document.createElement('div'); wrap.className = 'card'; wrap.setAttribute('data-aar-reports', ''); wrap.style.cssText = 'padding:18px 20px;';
       const pick = (k, t) => `<button type="button" onclick="aarSetView('${k}')" style="padding:7px 15px; border-radius:999px; font:inherit; font-size:13.5px; font-weight:700; cursor:pointer; border:1px solid ${R.view === k ? 'var(--primary, #1E8F5E)' : 'var(--border, #D6DCD7)'}; background:${R.view === k ? 'var(--primary, #1E8F5E)' : '#fff'}; color:${R.view === k ? '#fff' : '#1D2B22'};">${t}</button>`;
-      wrap.innerHTML = `<div data-result-reports style="margin-bottom:14px; padding:12px 14px; border:1px solid var(--border, #D6DCD7); border-radius:12px; background:#F7FBF8;"><div style="font-weight:800; font-size:14px; color:#1D2B22; margin:0 0 8px;">📑 Result reports</div><div style="display:flex; gap:8px; flex-wrap:wrap;">${pick('hpcstudent', '🧒 Student Report')}${pick('hpcschool', '🏫 School Report')}</div></div><div data-other-reports style="margin-bottom:12px;"><div style="font-weight:800; font-size:14px; color:#1D2B22; margin:0 0 8px;">📚 Other reports</div><div style="display:flex; gap:8px; flex-wrap:wrap;">${pick('class', '📋 Class report')}${pick('cg', '📝 CG report')}${pick('parent', '👪 Parent report')}</div></div><div data-aar-root></div>`;
+      wrap.innerHTML = `<div data-result-reports style="margin-bottom:14px; padding:12px 14px; border:1px solid var(--border, #D6DCD7); border-radius:12px; background:#F7FBF8;"><div style="font-weight:800; font-size:14px; color:#1D2B22; margin:0 0 8px;">📑 Result reports</div><div style="display:flex; gap:8px; flex-wrap:wrap;">${pick('hpcstudent', '🧒 Student Report')}${pick('hpcschool', '🏫 School Report')}${pick('support', '👀 Children to watch')}${pick('best', '🏆 Best students')}</div></div><div data-other-reports style="margin-bottom:12px;"><div style="font-weight:800; font-size:14px; color:#1D2B22; margin:0 0 8px;">📚 Other reports</div><div style="display:flex; gap:8px; flex-wrap:wrap;">${pick('class', '📋 Class report')}${pick('cg', '📝 CG report')}${pick('parent', '👪 Parent report')}</div></div><div data-aar-root></div>`;
       body.appendChild(wrap);
       const root = wrap.querySelector('[data-aar-root]');
       const titleEl = document.createElement('h3'); titleEl.style.cssText = 'margin:0 0 6px;'; root.parentNode.insertBefore(titleEl, root);
       if(!window.HPC){ root.innerHTML = '<p class="cap">The reports need js/hpc-master.js — add it to teacher.html.</p>'; return out; }
       const data = gather();
       if(!data){ root.innerHTML = '<p class="cap">Loading the Pre-Test and this term\'s marks…</p>'; return out; }
+      saveTermScores(data);
       if(R.preError) root.insertAdjacentHTML('beforebegin', `<p class="cap" style="color:#9B1C1C;">Pre-Test marks could not be loaded (${h(R.preError)}) — the report shows the Term only.</p>`);
       if(R.view === 'hpcstudent') hpcStudentReport(data, root);
       else if(R.view === 'hpcschool') hpcSchoolReport(data, root);
       else if(R.view === 'parent') parentReport(data, root);
       else if(R.view === 'cg') cgReport(root);
       else if(R.view === 'student') studentReport(data, root);
+      else if(R.view === 'support') supportList(data, root);
+      else if(R.view === 'best') bestList(data, root);
       else classReport(data, root);
       const pp = kids().find(k => k.id === R.child);
       const title = R.view === 'hpcstudent' ? 'Student Report' + (pp ? ' — ' + pp.name : '')
         : R.view === 'hpcschool' ? 'School Report — ' + classLevel() + ' · ' + termLabel()
         : R.view === 'parent' ? 'Parent report'
+        : R.view === 'support' ? 'Children to watch — ' + classLevel() + ' · ' + termLabel()
+        : R.view === 'best' ? 'Best students — ' + classLevel() + ' · ' + termLabel()
         : R.view === 'cg' ? 'CG report — ' + classLevel() + ' · ' + (window.cgReportTerm === 2 ? 'Term 2 (November – March)' : 'Term 1 (June – October)')
         : R.view === 'student' ? 'Student Progress Report' + (pp ? ' — ' + pp.name : '')
         : 'Class report — ' + classLevel() + ' · ' + termLabel();
       titleEl.textContent = title;
-      if(typeof reportDownloadBar === 'function' && R.view !== 'cg'){ // the CG report uses Save as PDF (print) instead
+      if(R.view === 'hpcschool'){ // School report: only the Excel download (no PDF bar)
+        const sbar = document.createElement('div'); sbar.setAttribute('data-dl-end', ''); sbar.style.cssText = 'display:flex; justify-content:flex-end; gap:10px; margin-top:14px;';
+        const sx = document.createElement('button'); sx.type = 'button'; sx.textContent = '⬇ Download PDF';
+        sx.title = 'School report as a landscape PDF, 3 to 4 pages';
+        sx.style.cssText = 'padding:8px 14px; border-radius:8px; border:1px solid #1565C1; background:#E3F2FD; color:#0D47A1; font-size:12.5px; font-weight:700; cursor:pointer;';
+        sx.onclick = () => { if(typeof window.HPCSchoolFreshPrint === 'function') window.HPCSchoolFreshPrint(); else alert('The school report did not load yet. Reload the page and try again.'); };
+        sbar.appendChild(sx); wrap.appendChild(sbar);
+      }
+      if(typeof reportDownloadBar === 'function' && R.view !== 'cg' && R.view !== 'hpcschool'){ // the CG report uses Save as PDF (print) instead
         const perChild = R.view === 'hpcstudent' || R.view === 'student';
         const fname = R.view === 'hpcschool' ? 'school-report-' + classLevel().replace(/\s+/g, '-')
           : perChild && pp ? (R.view === 'hpcstudent' ? 'student-report-' : 'progress-report-') + pp.name.replace(/\s+/g, '-')

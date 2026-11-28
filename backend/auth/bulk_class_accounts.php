@@ -65,6 +65,7 @@ function read_rows($text, &$errors){
             'school_id_in' => isset($col['school_id']) ? trim($c[$col['school_id']] ?? '') : '',
             'school'   => isset($col['school']) ? trim($c[$col['school']] ?? '') : '',
             'class'    => isset($col['class']) ? trim($c[$col['class']] ?? '') : '',
+            'section'  => isset($col['section']) ? trim($c[$col['section']] ?? '') : '',
             'name'     => isset($col['name']) ? trim($c[$col['name']] ?? '') : '',
             'password' => isset($col['password']) ? trim($c[$col['password']] ?? '') : '',
         ];
@@ -80,12 +81,12 @@ while ($r = $res->fetch_assoc()) { $schools[norm($r['name'])][] = $r; $schoolsBy
 
 $classes = []; // school_id|classname -> row
 $res = $conn->query("
-    SELECT c.id, c.school_id, c.name, c.teacher_user_id, u.email AS teacher_email,
+    SELECT c.id, c.school_id, c.name, c.section, c.teacher_user_id, u.email AS teacher_email,
            (SELECT COUNT(*) FROM pupils p WHERE p.class_id = c.id AND p.active = 1) AS pupil_count
     FROM classes c LEFT JOIN users u ON u.id = c.teacher_user_id
 ");
 $classesById = [];
-while ($r = $res->fetch_assoc()) { $classes[$r['school_id'] . '|' . norm($r['name'])] = $r; $classesById[(int) $r['id']] = $r; }
+while ($r = $res->fetch_assoc()) { $classes[$r['school_id'] . '|' . norm($r['name']) . '|' . norm($r['section'])] = $r; $classesById[(int) $r['id']] = $r; }
 
 $usersByEmail = [];
 $res = $conn->query("SELECT id, email, role, name FROM users");
@@ -166,7 +167,8 @@ function plan_rows($rows, $schoolsById, $classes, $usersByEmail, $reassign, $cla
         if (!$school) { if (!$matches) $row['problems'][] = 'No school named "' . $row['school'] . '" in the database.'; }
         else {
             $row['school_id'] = (int) $school['id'];
-            $key = $school['id'] . '|' . norm($row['class']);
+            // one class per school + standard + section (section blank = the only class of that standard)
+            $key = $school['id'] . '|' . norm($row['class']) . '|' . norm($row['section']);
             if ($row['class'] === '') $row['problems'][] = 'Class is blank.';
             if (isset($seenClass[$key])) $row['problems'][] = 'This class appears twice in the list — one email per class.';
             $seenClass[$key] = true;
@@ -185,7 +187,7 @@ function plan_rows($rows, $schoolsById, $classes, $usersByEmail, $reassign, $cla
             } else {
                 $row['class_id'] = null;
                 $row['pupil_count'] = 0;
-                $row['actions'][] = 'Create class "' . $row['class'] . '" and link it';
+                $row['actions'][] = 'Create class "' . trim($row['class'] . ' ' . $row['section']) . '" and link it';
             }
         }
 
@@ -239,8 +241,8 @@ if ($mode === 'apply' && !$errors) {
 
                 $classId = $row['class_id'];
                 if (!$classId) {
-                    $st = $conn->prepare("INSERT INTO classes (school_id, name) VALUES (?, ?)");
-                    $st->bind_param('is', $row['school_id'], $row['class']); $st->execute();
+                    $st = $conn->prepare("INSERT INTO classes (school_id, name, section) VALUES (?, ?, ?)");
+                    $st->bind_param('iss', $row['school_id'], $row['class'], $row['section']); $st->execute();
                     $classId = $st->insert_id; $st->close();
                 }
                 if (isset($row['existing_class_name']) && $row['existing_class_name'] === '' && $row['class'] !== '') {

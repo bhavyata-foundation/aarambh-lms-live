@@ -35,7 +35,7 @@ $conn = get_db_connection();
 $teacherId = current_teacher_id();
 
 $stmt = $conn->prepare("
-    SELECT c.id AS class_id, c.name AS class_name, c.school_id, s.name AS school_name
+    SELECT c.id AS class_id, c.name AS class_name, c.section, c.school_id, s.name AS school_name, s.ward AS ward
     FROM classes c
     JOIN schools s ON s.id = c.school_id
     WHERE c.teacher_user_id = ?
@@ -47,6 +47,8 @@ $result = $stmt->get_result();
 
 $classes = [];
 while ($row = $result->fetch_assoc()) {
+    // label = standard plus section, e.g. "Junior KG A" (class_name stays the standard for reports)
+    $row['label'] = trim($row['class_name'] . ' ' . $row['section']);
     $classes[] = $row;
 }
 
