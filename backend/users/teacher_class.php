@@ -17,7 +17,7 @@ if (!function_exists('teacher_active_class')) {
 
     function teacher_classes($conn, $teacherId)
     {
-        $stmt = $conn->prepare('SELECT id, school_id, name FROM classes WHERE teacher_user_id = ? ORDER BY id');
+        $stmt = $conn->prepare('SELECT id, school_id, name, section FROM classes WHERE teacher_user_id = ? ORDER BY id');
         $teacherId = (int) $teacherId;
         $stmt->bind_param('i', $teacherId);
         $stmt->execute();

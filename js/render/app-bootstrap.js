@@ -225,9 +225,12 @@ async function loadMyClassInfo(){
       // A teacher with two sections works in one at a time: the one she chose
       // with the class switch (kept by the server), else her first class.
       const c = data.classes.find(x => String(x.class_id) === String(data.active_class_id)) || data.classes[0];
-      myClassInfo.classes = data.classes.map(x => ({ class_id: x.class_id, class_name: x.class_name, school_name: x.school_name }));
+      // label = standard + section ("Junior KG A"); class_name is the bare standard, kept for reports
+      myClassInfo.classes = data.classes.map(x => ({ class_id: x.class_id, class_name: x.label || x.class_name, section: x.section || '', school_name: x.school_name }));
       myClassInfo.school_name = c.school_name;
-      myClassInfo.class_name = c.class_name;
+      myClassInfo.ward = c.ward || '';
+      myClassInfo.class_name = c.label || c.class_name;
+      myClassInfo.section = c.section || '';
       // Field name for the IDs isn't confirmed yet (we haven't seen
       // get_my_class.php's actual response) — try the common
       // variants rather than assuming one, so this doesn't silently

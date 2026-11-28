@@ -24,8 +24,10 @@
   function shortLabel(c){
     const n = String(c.class_name || '').trim();
     if(!n) return 'Class ' + c.class_id;           // no standard yet: its number, never a guess
-    if(/junior/i.test(n)) return 'Jr KG';
-    if(/senior/i.test(n)) return 'Sr KG';
+    // "Junior KG A" → "Jr KG A": the section letter stays on the button so the sections of one standard can be told apart
+    const rest = n.replace(/^(junior|senior)\s+kg\s*/i, '').trim();
+    if(/junior/i.test(n)) return 'Jr KG' + (rest ? ' ' + rest : '');
+    if(/senior/i.test(n)) return 'Sr KG' + (rest ? ' ' + rest : '');
     return n;
   }
   function longLabel(c){
